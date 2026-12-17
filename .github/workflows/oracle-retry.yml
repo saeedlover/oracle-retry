@@ -15,7 +15,7 @@ name: Oracle Always Free Retry
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # har 15 minute (UTC)
+    - cron: "*/5 * * * *"   # har 5 minute (UTC)
   workflow_dispatch: {}      # haath se chalane ke liye button
 
 concurrency:

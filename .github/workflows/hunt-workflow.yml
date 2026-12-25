@@ -5,7 +5,7 @@ on:
     # Offset minutes avoid the top-of-hour GitHub rush. GitHub cron is
     # best-effort, so real gaps of 30-60 minutes are normal; the script
     # makes each run count instead of relying on exact timing.
-    - cron: "7,22,37,52 * * * *"
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
 # Only one hunt at a time. A second hunt running alongside is what

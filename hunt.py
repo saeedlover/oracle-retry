@@ -128,7 +128,7 @@ def try_launch(compute, compartment, ad, shape, ocpus, mem, boot_gb,
             return "ratelimit"
         if "Out of host capacity" in message or e.code == "InternalError":
             return "capacity"
-        if e.code in ("LimitExceeded", "QuotaExceeded"):
+        if e.code in ("LimitExceeded", "QuotaExceeded") or (e.status == 404 and shape == "VM.Standard.E2.1.Micro"):
             return "limit"
         if e.status in (400, 401, 403, 404):
             return "fatal"
@@ -167,7 +167,7 @@ def main():
                               A1_BOOT_GB, a1_image, ad, "nebula-a1-server"))
     if "AMD" not in found:
         amd_image = pick_image(compute, compartment, "VM.Standard.E2.1.Micro")
-        for ad in ads:
+        for ad in ads[1:2]:  # AMD micro limit is 2 only in AD-2; AD-1/3 limit 0 -> 404
             tries.append(("VM.Standard.E2.1.Micro", 1, 1,
                           AMD_BOOT_GB, amd_image, ad, "nebula-amd-server"))
 

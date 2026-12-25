@@ -1,0 +1,43 @@
+name: Oracle Always Free Capacity Hunt (Chicago)
+
+on:
+  schedule:
+    # Offset minutes avoid the top-of-hour GitHub rush. GitHub cron is
+    # best-effort, so real gaps of 30-60 minutes are normal; the script
+    # makes each run count instead of relying on exact timing.
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+# Only one hunt at a time. A second hunt running alongside is what
+# triggered a 429 rate limit before.
+concurrency:
+  group: oracle-hunt
+  cancel-in-progress: false
+
+jobs:
+  hunt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install oci
+      - name: Write OCI private key from secret (stays on this side)
+        env:
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_API_KEY_PEM }}
+        run: |
+          mkdir -p ~/.oci
+          printf '%s' "$OCI_PRIVATE_KEY" > ~/.oci/oci_api_key.pem
+          chmod 600 ~/.oci/oci_api_key.pem
+      - name: Hunt
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_REGION: us-chicago-1
+          OCI_PRIVATE_KEY_FILE: /home/runner/.oci/oci_api_key.pem
+          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+          SUBNET_ID: ${{ secrets.OCI_SUBNET_OCID }}
+        run: python hunt.py

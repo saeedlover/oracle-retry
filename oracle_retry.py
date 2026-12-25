@@ -52,6 +52,9 @@ ADS = [a.strip() for a in cfg("OCI_ADS").split(",") if a.strip()]
 
 SHAPE = "VM.Standard.A1.Flex"
 NAME = "hestia-server"
+AMD_SHAPE = "VM.Standard.E2.1.Micro"
+AMD_NAME = "amd-server"
+AMD_DONE = BASE / "AMD_CREATED"
 SIZES = [(2, 12, 100), (1, 6, 50), (1, 4, 50)]  # (ocpus, memory_gb, boot_gb)
 ROUND_WAIT_SECONDS = 300      # 5 minutes between rounds in --loop mode
 ATTEMPT_SPACING_SECONDS = 30  # polite gap between attempts
@@ -92,11 +95,11 @@ def make_client():
     return oci, oci.core.ComputeClient(config)
 
 
-def existing_instance(oci, client):
+def existing_instance(oci, client, name=NAME):
     """Instance dict if it exists, None if not, False if unverifiable."""
     try:
         resp = client.list_instances(
-            compartment_id=COMPARTMENT_OCID, display_name=NAME)
+            compartment_id=COMPARTMENT_OCID, display_name=name)
         live = [i for i in resp.data if i.lifecycle_state in
                 ("PROVISIONING", "RUNNING", "STARTING", "STOPPING", "STOPPED")]
         return live[0] if live else None
@@ -116,6 +119,80 @@ def public_ip(client, instance_id):
         return net.get_vnic(vnics[0].vnic_id).data.public_ip
     except Exception:
         return None
+
+
+def amd_image_id(client):
+    """Latest x86_64 Canonical Ubuntu 24.04 image compatible with micro."""
+    try:
+        imgs = client.list_images(
+            compartment_id=COMPARTMENT_OCID, operating_system="Canonical Ubuntu",
+            operating_system_version="24.04", shape=AMD_SHAPE).data
+        imgs = [i for i in imgs if "aarch64" not in (i.display_name or "")]
+        if not imgs:
+            return None
+        imgs.sort(key=lambda i: i.time_created, reverse=True)
+        return imgs[0].id
+    except Exception as e:
+        log(f"WARN amd image lookup failed: {e}")
+        return None
+
+
+def try_amd(oci, client):
+    """One AMD micro attempt in AD-2 only. Returns 0 ok, 2 fatal."""
+    if AMD_DONE.exists():
+        return 0
+    ex = existing_instance(oci, client, AMD_NAME)
+    if ex is False:
+        return 0
+    if ex:
+        ip = public_ip(client, ex.id)
+        AMD_DONE.write_text(f"instance_id={ex.id}\npublic_ip={ip}\nshape={ex.shape}\n")
+        log(f"AMD instance already exists: {ex.id} public_ip={ip} — A1 hunt continues.")
+        return 0
+    ad = ADS[1] if len(ADS) > 1 else ADS[0]
+    image_id = amd_image_id(client)
+    if not image_id:
+        log("AMD: no x86 Ubuntu 24.04 image found this round.")
+        return 0
+    log(f"Attempt AMD: {AMD_SHAPE} 1 GB, boot 50 GB, {ad}")
+    details = oci.core.models.LaunchInstanceDetails(
+        availability_domain=ad,
+        compartment_id=COMPARTMENT_OCID,
+        display_name=AMD_NAME,
+        shape=AMD_SHAPE,
+        source_details=oci.core.models.InstanceSourceViaImageDetails(
+            image_id=image_id, boot_volume_size_in_gbs=50),
+        create_vnic_details=oci.core.models.CreateVnicDetails(
+            subnet_id=SUBNET_OCID, assign_public_ip=True),
+        metadata={"ssh_authorized_keys": SSH_PUBLIC_KEY},
+    )
+    try:
+        inst = client.launch_instance(details).data
+        ip = None
+        for _ in range(12):
+            ip = public_ip(client, inst.id)
+            if ip:
+                break
+            time.sleep(10)
+        AMD_DONE.write_text(
+            f"instance_id={inst.id}\npublic_ip={ip}\nshape={AMD_SHAPE}\n"
+            f"memory_gb=1\nboot_volume_gb=50\navailability_domain={ad}\n")
+        log(f"SUCCESS AMD: instance created {inst.id} public_ip={ip} in {ad}. A1 hunt continues.")
+        return 0
+    except oci.exceptions.ServiceError as e:
+        msg = f"{e.code}: {e.message}"
+        low = msg.lower()
+        if e.status == 429 or "toomanyrequests" in low:
+            log(f"AMD 429 rate limit: {msg} Backing off this round.")
+            return 0
+        if "out of capacity" in low or "out of host capacity" in low or "limit" in low:
+            log(f"AMD not available this round: {msg}")
+            return 0
+        log(f"AMD error (non-fatal, A1 hunt unaffected): {msg}")
+        return 0
+    except Exception as e:
+        log(f"AMD timeout/network error: {e} Stopping this round only.")
+        return 0
 
 
 def one_round():
@@ -187,8 +264,9 @@ def one_round():
                 log(f"TIMEOUT/network error in {ad} ({ocpus}/{mem}): {e} "
                     "Stopping this round only.")
                 return 0
-    log("All ADs/sizes out of capacity this round.")
-    return 0
+    log("All A1 ADs/sizes out of capacity this round.")
+    time.sleep(ATTEMPT_SPACING_SECONDS)
+    return try_amd(oci, client)
 
 
 def main():
